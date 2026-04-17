@@ -128,6 +128,17 @@ def compare_quotes(state: ProcurementState) -> dict:
     return {"best_quote": best}
 
 
+def route_after_comparison(state: ProcurementState):
+    """Router: Determines if we need human approval or can skip it."""
+    best = state["best_quote"]
+    if best["total"] > 10000:
+        print(f"\n[Router] Amount €{best['total']:,} > €10,000. Routing to APPROVAL.")
+        return "request_approval"
+    else:
+        print(f"\n[Router] Amount €{best['total']:,} <= €10,000. Skipping approval.")
+        return "submit_purchase_order"
+
+
 def request_approval(state: ProcurementState) -> dict:
     """Step 4: Human-in-the-loop — request manager approval for orders > €10,000."""
     best = state["best_quote"]
@@ -216,7 +227,16 @@ builder.add_node("notify_employee", notify_employee)
 builder.add_edge(START, "lookup_vendors")
 builder.add_edge("lookup_vendors", "fetch_pricing")
 builder.add_edge("fetch_pricing", "compare_quotes")
-builder.add_edge("compare_quotes", "request_approval")
+
+builder.add_conditional_edges(
+    "compare_quotes",
+    route_after_comparison,
+    {
+        "request_approval": "request_approval",
+        "submit_purchase_order": "submit_purchase_order"
+    }
+)
+
 builder.add_edge("request_approval", "submit_purchase_order")
 builder.add_edge("submit_purchase_order", "notify_employee")
 builder.add_edge("notify_employee", END)
