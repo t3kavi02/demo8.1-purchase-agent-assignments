@@ -48,6 +48,21 @@ class ProcurementState(TypedDict):
 
 llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", google_api_key="AIzaSyDgonimh9pLc2yeUIgjTSH8WRk9Nb7tHCc")
 
+# ─── Tools ─────
+
+@tool
+def get_unit_price(vendor: str) -> float:
+    """Returns the current unit price for a laptop from a specific vendor."""
+    # Hardcoded for now as per Task 1 instructions
+    prices = {
+        "Dell": 248.0,
+        "Lenovo": 235.0,
+        "HP": 259.0
+    }
+    return prices.get(vendor, 300.0) # Default price if vendor not found
+
+# Bind the tool to the LLM
+llm_with_tools = llm.bind_tools([get_unit_price])
 
 # ─── Node functions ──────────────────────────────────────────────────────────
 
@@ -66,17 +81,41 @@ def lookup_vendors(state: ProcurementState) -> dict:
 
 
 def fetch_pricing(state: ProcurementState) -> dict:
-    """Step 2: Fetch current pricing from all 3 suppliers."""
-    print("\n[Step 2] Fetching pricing from suppliers...")
-    time.sleep(1.5)  # simulate multiple API calls
-    quotes = [
-        {"vendor": "Dell", "unit_price": 248, "total": 12_400, "delivery_days": 5},
-        {"vendor": "Lenovo", "unit_price": 235, "total": 11_750, "delivery_days": 7},
-        {"vendor": "HP", "unit_price": 259, "total": 12_950, "delivery_days": 4},
-    ]
-    for q in quotes:
-        print(f"   {q['vendor']}: €{q['unit_price']}/unit x 50 = €{q['total']:,} "
-              f"({q['delivery_days']} day delivery)")
+    """Step 2: Parse quantity from request and fetch pricing via tools."""
+    print("\n[Step 2] Extracting quantity and fetching pricing...")
+    
+    quantity_prompt = (
+        f"Extract only the numerical quantity of items requested from this text: "
+        f"'{state['request']}'. Return only the digits."
+    )
+    qty_response = llm.invoke(quantity_prompt)
+    
+    try:
+        quantity = int(''.join(filter(str.isdigit, qty_response.content)))
+    except ValueError:
+        print("      ⚠️ Could not parse quantity, defaulting to 1")
+        quantity = 1
+        
+    print(f"   Detected Quantity: {quantity}")
+
+    quotes = []
+    for v in state["vendors"]:
+        vendor_name = v["name"]
+        
+        unit_price = get_unit_price.invoke({"vendor": vendor_name})
+        total = unit_price * quantity
+        
+        delivery = 5 if vendor_name == "Dell" else 7 if vendor_name == "Lenovo" else 4
+        
+        quotes.append({
+            "vendor": vendor_name,
+            "unit_price": unit_price,
+            "total": total,
+            "delivery_days": delivery
+        })
+        
+        print(f"   {vendor_name}: €{unit_price}/unit x {quantity} = €{total:,}")
+
     return {"quotes": quotes}
 
 
