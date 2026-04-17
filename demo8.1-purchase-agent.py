@@ -24,6 +24,7 @@ import sys
 import os
 import sqlite3
 import time
+import requests
 from typing import Annotated, TypedDict
 
 from langgraph.graph import StateGraph, START, END
@@ -46,7 +47,7 @@ class ProcurementState(TypedDict):
 
 # ─── LLM (used only for the notification step to make it feel "agentic") ─────
 
-llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", google_api_key="AIzaSyDgonimh9pLc2yeUIgjTSH8WRk9Nb7tHCc")
+llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", google_api_key="my_api_key_was_here")
 
 # ─── Tools ─────
 
@@ -58,61 +59,75 @@ def get_unit_price(vendor: str) -> float:
         "Lenovo": 235.0,
         "HP": 259.0
     }
-    return prices.get(vendor, 300.0) # Default price if vendor not found
+    return prices.get(vendor, 300.0)
 
 llm_with_tools = llm.bind_tools([get_unit_price])
+
+@tool
+def fetch_laptop_data():
+    """Fetches real laptop data from dummyjson API."""
+    try:
+        response = requests.get("https://dummyjson.com/products/category/laptops")
+        response.raise_for_status()
+        return response.json().get("products", [])
+    except Exception as e:
+        print(f"⚠️ Warning: API call failed: {e}")
+        return []
 
 # ─── Node functions ──────────────────────────────────────────────────────────
 
 def lookup_vendors(state: ProcurementState) -> dict:
-    """Step 1: Look up approved vendors for laptops."""
-    print("\n[Step 1] Looking up approved vendors...")
-    time.sleep(1)  # simulate API call
-    vendors = [
-        {"name": "Dell", "id": "V-001", "category": "laptops", "rating": 4.5},
-        {"name": "Lenovo", "id": "V-002", "category": "laptops", "rating": 4.3},
-        {"name": "HP", "id": "V-003", "category": "laptops", "rating": 4.1},
+    """Step 1: Fetch live products and filter by availability/price."""
+    print("\n[Step 1] Fetching live laptop data from dummyjson...")
+    
+    products = fetch_laptop_data.invoke({})
+    
+    if not products:
+        print("⚠️ No products found. Falling back to default vendor.")
+        return {"vendors": [{"name": "Generic Vendor", "id": "V-999"}]}
+
+    valid_products = [
+        p for p in products 
+        if p.get("availabilityStatus") in ["In Stock", "Low Stock"]
     ]
-    for v in vendors:
-        print(f"   Found vendor: {v['name']} (rating {v['rating']})")
+    
+    valid_products.sort(key=lambda x: x["price"])
+    
+    top_picks = valid_products[:3]
+    
+    vendors = []
+    for p in top_picks:
+        vendors.append({
+            "name": p["title"],
+            "id": str(p["id"]),
+            "unit_price": p["price"],
+            "stock_status": p["availabilityStatus"]
+        })
+        print(f"   Found Option: {p['title']} - ${p['price']}")
+        
     return {"vendors": vendors}
 
 
 def fetch_pricing(state: ProcurementState) -> dict:
-    """Step 2: Parse quantity from request and fetch pricing via tools."""
-    print("\n[Step 2] Extracting quantity and fetching pricing...")
+    """Step 2: Parse quantity and calculate totals using real prices."""
+    print("\n[Step 2] Calculating totals for selected products...")
     
-    quantity_prompt = (
-        f"Extract only the numerical quantity of items requested from this text: "
-        f"'{state['request']}'. Return only the digits."
-    )
+    quantity_prompt = f"Extract only the number from: '{state['request']}'"
     qty_response = llm.invoke(quantity_prompt)
+    quantity = int(''.join(filter(str.isdigit, qty_response.content)) or 1)
     
-    try:
-        quantity = int(''.join(filter(str.isdigit, qty_response.content)))
-    except ValueError:
-        print("      ⚠️ Could not parse quantity, defaulting to 1")
-        quantity = 1
-        
-    print(f"   Detected Quantity: {quantity}")
-
     quotes = []
     for v in state["vendors"]:
-        vendor_name = v["name"]
-        
-        unit_price = get_unit_price.invoke({"vendor": vendor_name})
+        unit_price = v["unit_price"]
         total = unit_price * quantity
         
-        delivery = 5 if vendor_name == "Dell" else 7 if vendor_name == "Lenovo" else 4
-        
         quotes.append({
-            "vendor": vendor_name,
+            "vendor": v["name"],
             "unit_price": unit_price,
             "total": total,
-            "delivery_days": delivery
+            "delivery_days": 3
         })
-        
-        print(f"   {vendor_name}: €{unit_price}/unit x {quantity} = €{total:,}")
+        print(f"   {v['name']}: ${unit_price} x {quantity} = ${total:,}")
 
     return {"quotes": quotes}
 
@@ -168,20 +183,25 @@ def request_approval(state: ProcurementState) -> dict:
     return {"approval_status": decision}
 
 
-def submit_purchase_order(state: ProcurementState) -> dict:
-    """Step 5: Submit the purchase order to the ERP system."""
-    if "reject" in state["approval_status"].lower():
-        print("\n[Step 5] Purchase REJECTED by manager. Aborting.")
-        return {"po_number": "REJECTED"}
+def route_after_approval(state: ProcurementState):
+    """Router: Check if manager approved or rejected the request."""
+    status = state.get("approval_status", "").lower()
+    
+    if "approve" in status:
+        print("\n[Router] Manager Approved. Routing to SUBMIT PURCHASE ORDER.")
+        return "submit_purchase_order"
+    else:
+        print("\n[Router] Manager Rejected. Routing directly to NOTIFY EMPLOYEE.")
+        return "notify_employee"
 
+
+def submit_purchase_order(state: ProcurementState) -> dict:
+    """Step 5: Submit the purchase order (Only reached if approved)."""
     print("\n[Step 5] Submitting purchase order to ERP system...")
     time.sleep(1)
     po_number = "PO-2026-00342"
     print(f"   Purchase order created: {po_number}")
-    print(f"   Vendor: {state['best_quote']['vendor']}")
-    print(f"   Amount: €{state['best_quote']['total']:,}")
     return {"po_number": po_number}
-
 
 def notify_employee(state: ProcurementState) -> dict:
     """Step 6: Use LLM to draft and send a notification to the employee."""
@@ -234,6 +254,15 @@ builder.add_conditional_edges(
     {
         "request_approval": "request_approval",
         "submit_purchase_order": "submit_purchase_order"
+    }
+)
+
+builder.add_conditional_edges(
+    "request_approval",
+    route_after_approval,
+    {
+        "submit_purchase_order": "submit_purchase_order",
+        "notify_employee": "notify_employee"
     }
 )
 
