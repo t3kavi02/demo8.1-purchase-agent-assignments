@@ -53,7 +53,6 @@ llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", google_api_key="AIza
 @tool
 def get_unit_price(vendor: str) -> float:
     """Returns the current unit price for a laptop from a specific vendor."""
-    # Hardcoded for now as per Task 1 instructions
     prices = {
         "Dell": 248.0,
         "Lenovo": 235.0,
@@ -61,7 +60,6 @@ def get_unit_price(vendor: str) -> float:
     }
     return prices.get(vendor, 300.0) # Default price if vendor not found
 
-# Bind the tool to the LLM
 llm_with_tools = llm.bind_tools([get_unit_price])
 
 # ─── Node functions ──────────────────────────────────────────────────────────
